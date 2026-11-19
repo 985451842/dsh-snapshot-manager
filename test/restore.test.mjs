@@ -239,6 +239,142 @@ test('中断的回滚事务可以继续还原目标快照', async () => {
   }
 });
 
+test('回退对话选“当前会话”：按切点 fork 后归档原会话，并把输入发进子会话', async () => {
+  const { base, cwd, root } = await fixture('dsh-snapshot-current-');
+  try {
+    const calls = { fork: [], prompt: [], archive: [] };
+    const controller = {
+      list: async () => ({ items: [] }),
+      fork: async (request) => {
+        calls.fork.push(request);
+        return { sessionId: 'session-child' };
+      },
+      prompt: async (request) => {
+        calls.prompt.push(request);
+        return { accepted: true };
+      },
+    };
+    const registry = {
+      archivedSessionIds: [],
+      archiveSession: async (id) => {
+        calls.archive.push(id);
+        registry.archivedSessionIds.push(id);
+      },
+    };
+    const ctx = {
+      get: (name) => {
+        if (name === 'sessionController') return controller;
+        if (name === 'workspaceRegistry') return registry;
+        return undefined;
+      },
+    };
+    const service = new SnapshotService(ctx, { root }, logger);
+    const session = { id: 'session-current', header: { cwd } };
+    await writeFile(join(cwd, 'a.txt'), 'one', 'utf8');
+    const capture = await service.capture(session, 'manual', { seq: 7, forkSeq: 7, turn: 1 });
+
+    const preview = await service.preview(session.id, capture.record.id);
+    assert.equal(preview.conversation.available, true);
+    assert.equal(preview.conversation.currentAvailable, true);
+
+    const report = await service.restore({
+      sessionId: session.id,
+      snapshotId: capture.record.id,
+      files: false,
+      conversation: true,
+      conversationTarget: 'current',
+      promptText: '继续',
+      planToken: preview.planToken,
+    });
+    assert.equal(report.files, null);
+    assert.equal(report.conversation.childSessionId, 'session-child');
+    assert.equal(report.conversation.target, 'current');
+    assert.equal(report.conversation.archived, true);
+    assert.deepEqual(calls.fork, [{ sessionId: session.id, atSeq: 7 }]);
+    assert.deepEqual(calls.archive, [session.id]);
+    assert.equal(calls.prompt.length, 1);
+    assert.equal(calls.prompt[0].sessionId, 'session-child');
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('回退对话选“生成新会话”：不归档原会话', async () => {
+  const { base, cwd, root } = await fixture('dsh-snapshot-new-');
+  try {
+    const calls = { archive: [] };
+    const controller = {
+      list: async () => ({ items: [] }),
+      fork: async () => ({ sessionId: 'session-child-new' }),
+      prompt: async () => ({ accepted: true }),
+    };
+    const registry = {
+      archivedSessionIds: [],
+      archiveSession: async (id) => { calls.archive.push(id); },
+    };
+    const ctx = {
+      get: (name) => {
+        if (name === 'sessionController') return controller;
+        if (name === 'workspaceRegistry') return registry;
+        return undefined;
+      },
+    };
+    const service = new SnapshotService(ctx, { root }, logger);
+    const session = { id: 'session-new', header: { cwd } };
+    const capture = await service.capture(session, 'manual', { seq: 3, forkSeq: 3, turn: 1 });
+    const preview = await service.preview(session.id, capture.record.id);
+    const report = await service.restore({
+      sessionId: session.id,
+      snapshotId: capture.record.id,
+      files: false,
+      conversation: true,
+      conversationTarget: 'new',
+      planToken: preview.planToken,
+    });
+    assert.equal(report.conversation.target, 'new');
+    assert.equal(report.conversation.archived, false);
+    assert.deepEqual(calls.archive, []);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('缺少归档服务时，“回退当前会话”被拒绝且不会 fork', async () => {
+  const { base, cwd, root } = await fixture('dsh-snapshot-noarchive-');
+  try {
+    const calls = { fork: 0 };
+    const controller = {
+      list: async () => ({ items: [] }),
+      fork: async () => {
+        calls.fork += 1;
+        return { sessionId: 'session-child-x' };
+      },
+      prompt: async () => ({ accepted: true }),
+    };
+    const service = new SnapshotService({ get: (name) => (name === 'sessionController' ? controller : undefined) }, { root }, logger);
+    const session = { id: 'session-noarchive', header: { cwd } };
+    const capture = await service.capture(session, 'manual', { seq: 2, forkSeq: 2, turn: 1 });
+    const preview = await service.preview(session.id, capture.record.id);
+    assert.equal(preview.conversation.available, true);
+    assert.equal(preview.conversation.currentAvailable, false);
+
+    await assert.rejects(
+      service.restore({
+        sessionId: session.id,
+        snapshotId: capture.record.id,
+        files: false,
+        conversation: true,
+        conversationTarget: 'current',
+        planToken: preview.planToken,
+      }),
+      /归档服务/,
+    );
+    assert.equal(calls.fork, 0);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 test('符号链接/目录链接指向工作区外时，回滚拒绝写出去', async (t) => {
   const { base, cwd, root } = await fixture('dsh-snapshot-link-');
   try {
