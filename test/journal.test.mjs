@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { SnapshotService } from '../lib/host.js';
 
 const logger = { info() {}, warn() {}, error() {} };
@@ -33,7 +33,9 @@ test('相对 file_path 的 write 会写进会话 journal（回归）', async () 
       },
     );
     const text = await waitForJournal(join(root, 'journal', 'session-test.jsonl'));
-    assert.equal(text.trim(), 'src/app.ts');
+    const entry = JSON.parse(text.trim());
+    assert.equal(entry.rel, 'src/app.ts');
+    assert.equal(entry.cwd, resolve(cwd));
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -53,7 +55,9 @@ test('绝对 file_path 仍然记成工作区相对路径', async () => {
       },
     );
     const text = await waitForJournal(join(root, 'journal', 'session-abs.jsonl'));
-    assert.equal(text.trim(), 'src/b.ts');
+    const entry = JSON.parse(text.trim());
+    assert.equal(entry.rel, 'src/b.ts');
+    assert.equal(entry.cwd, resolve(cwd));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

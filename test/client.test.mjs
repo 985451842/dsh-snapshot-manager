@@ -74,6 +74,10 @@ test('客户端 bundle 能加载并注册三个槽位与词典', async () => {
     'panel.report.archived',
     'panel.report.archiveFailed',
     'panel.cleanupRunning',
+    'panel.refreshPlan',
+    'panel.needTarget',
+    'panel.workspaceBusy',
+    'panel.running.hint',
   ]) {
     assert.equal(typeof dictionary.zh[key], 'string', `zh 缺少 ${key}`);
     assert.equal(typeof dictionary.en[key], 'string', `en 缺少 ${key}`);

@@ -210,7 +210,8 @@ test('超限时自动写入插件自己的忽略清单并重扫成功', async ()
   const { base, cwd, root } = await fixture('dsh-auto-ignore-');
   try {
     await mkdir(join(cwd, 'junk'), { recursive: true });
-    for (let i = 0; i < 120; i += 1) await writeFile(join(cwd, 'junk', `f${i}.lock`), 'x', 'utf8');
+    // 自动忽略只接受整棵子树都是明确的二进制生成物/媒体扩展名；.lock 是文本文件，不能再被自动排除。
+    for (let i = 0; i < 120; i += 1) await writeFile(join(cwd, 'junk', `f${i}.png`), 'x', 'utf8');
     await mkdir(join(cwd, 'src'), { recursive: true });
     await writeFile(join(cwd, 'src', 'main.js'), 'code', 'utf8');
 

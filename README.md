@@ -14,11 +14,37 @@ DeepSeek Harness（DSH）桌面版插件：**会话快照 / 回滚**。
 
 - **回退对话支持两种目标**：面板默认选中「**回退当前会话**」——按快照切点 fork 出回退后的会话，归档原会话并自动切到子会话，看起来就是当前对话被回退；也可改选「**生成新会话**」，原会话保持原样，从结果里手动打开回退后的会话。
   - DSH 的会话日志只追加、已提交事件永不重写，也没有原地截断会话的 API，所以「当前会话」是通过 **fork + 归档** 实现的，不会改写原日志。原会话可在归档里取消归档找回，会话日志与快照记录都不会被删除。
-  - 归档发生在子会话创建成功、自动输入也入队之后；fork 失败不会先藏起原会话。归档失败时报告会写明原因，并保留原会话、给出「打开回退后的会话」入口。
+  - 归档发生在子会话创建成功、自动输入也入队并被接受之后；fork 失败或输入未能入队/未被接受时不会归档原会话，并给出警告。归档失败时报告会写明原因，并保留原会话、给出「打开回退后的会话」入口。
 - **默认与兼容**：面板默认 `conversationTarget = 'current'`；服务端请求缺省仍按 `'new'` 处理，旧客户端/API 调用方行为不变。当前部署没有 `ctx.workspaceRegistry` 归档服务时，面板禁用「回退当前会话」，服务端在动文件之前也会拒绝，不会“回滚完才发现无法切换”。
 - **清理快照垃圾的旋转提示**：运行期间按钮显示旋转图标与「正在清理…」，`pruneSnapshots` 与 `gc` 两步共用同一个忙碌态，结束后恢复原文案。
 - **按钮动效**：面板内所有按钮、会话头部「快照」与轮尾「编辑并重来」在鼠标悬停时轻微上浮并带阴影/亮度反馈，按下时回弹，键盘焦点有品牌色轮廓；`prefers-reduced-motion` 下自动收敛为无位移。
 - **撤销回滚**：回滚前的自动恢复点仍属于原会话；「回退当前会话」后若想撤销这次回滚，先在归档里取消归档、打开原会话，再从时间线选「回滚前」恢复。
+
+### 0.5.0 后续修复（客户端 0.5.0-2 → 0.5.1）：运行结束后自动恢复「执行回滚」
+
+上一版的预览只在点击那一刻取一次运行状态：若预览时会话仍在运行（或同工作区还有其他会话在运行），「执行回滚」会被禁用；等轮次结束（`turn/end`）后，面板不会自己重新取预览，按钮就一直灰着，必须手动点刷新。
+
+- **自动刷新预览**：客户端订阅 DSH 的会话列表（`sessions.list` 的 `running` / `cwd`），本会话（含子代理）或同工作区其他会话的运行状态一变，就静默重取一次 `/preview`，只更新计划与 `planToken`，**不重置**用户已改过的勾选和“编辑后重来”文本。运行结束后面板保持打开也会自动把「执行回滚」恢复为可点。
+- **拿不到会话列表时的兜底**：每 4 秒静默重取一次预览（仅当服务端预览报告“运行中/同工作区忙碌”且客户端看不到明确忙状态时）；执行被服务端以运行状态拒绝时也会立即刷新预览；窗口重新获得焦点/标签页切回时同样会刷新。
+- **禁用原因可见**：「执行回滚 / 确认执行」的 `title` 会写明当前为何被禁用（本会话运行中、同工作区其他会话运行中、预览令牌失效、未选回滚范围）；运行状态盒子与同工作区提示文案同步更新，「刷新」按钮改名为「刷新预览」，并在同工作区忙碌时也显示。
+- `0.5.0-2` 只改了客户端 bundle；**仅当 profile 里的已安装副本同步/重装后**刷新页面（或重启应用）才会生效，只刷新浏览器不会替换磁盘上的旧客户端。运行中仍然不会允许回滚（安全约束不变），只是结束后不再需要手动刷新。
+
+## 0.5.1 修复：数据安全与可靠性加固
+
+本轮修复 0.5.0 复审确认的问题；Host 改动**需要重启应用（或禁用/启用一次插件）**才会生效。
+
+- **根目录不可读不再生成空树快照**：扫描时根 `readdir` 失败直接中止采集；历史记录里的 `unknownDirs:['']` 也按“全部路径未知”处理，回滚不会删光工作区。
+- **排除规则随快照记录**：每份新快照记录 `excludeRules`（config `excludes`/`excludeExtensions` + 插件清单条目）。放宽或删除排除条目后回滚旧快照，不会把当时被排除的文件当 `created-after` 删除；新增排除后即使索引已被刷新，旧快照也不会写回/覆盖当前被排除的路径（标为 unknown）。旧记录没有该字段时退回内置默认排除规则（对自定义配置的历史快照无法追溯）。
+- **journal 按 cwd 隔离**：journal 每行改为 JSON `{cwd, rel}`；「只恢复本次会话修改的文件」只选目标快照 cwd 下的记录，`/cd` 后不再误改另一工作区的同名文件（旧格式纯 rel 行绑定到会话原始 header 目录，保守兼容）。
+- **自动输入失败不归档原会话**：current 模式下 `controller.prompt` 抛错或返回 `accepted !== true` 时不归档、不自动切走，报告保留警告；文件恢复有失败时不 fork，事务保持 `partial` 可恢复。
+- **跨 cwd 保护恢复有效**：回滚前恢复点采集不再覆盖 `meta.cwd`；在动文件/消费令牌前用会话当前有效 cwd 判断，不一致时跳过对话回退（仅回退对话则直接拒绝）。
+- **恢复事务可续做对话回退**：事务在对话阶段完成后才写 `done`；`resume` 会继续未完成的 fork / 自动输入入队 / 归档（已完成步骤幂等跳过），`revert` 仍只回文件；旧事务未记录对话计划时明确提示。
+- **损坏数据 fail-closed**：`full:true` 但 `changes` 缺失/非法、`unknown`/目录字段类型异常的记录按残缺链拒绝回滚；损坏的排除清单 JSON 在写回前备份为 `*.corrupt-<ts>` 并恢复默认条目，不再当作空清单。
+- **`ignoredDirs` 不再截断 1000 条**：所有被整棵跳过的目录都写进记录，取消忽略后回滚旧快照仍然保护它们。
+- **autoIgnore 改为安全白名单**：只有整棵子树都是明确的二进制生成物/媒体/归档扩展名（如 `.png`/`.jar`/`.woff2`/`.map`）才允许自动排除；含 `.svg`、`.lock`、无扩展名文件、`.env.local` 等一律不自动排除，宁可采集失败也不静默缩小快照范围。
+- **DSH 0.4.0 适配**：监听并解析 `workspace-root/change`（兼容旧 `working-directory/change`）；冷会话的手动快照、忽略清单、旧快照从事件日志也能拿到 `/cd` 后的目录；同工作区忙闲检测对运行中会话取 `workingDirectory` 投影的有效目录，不再只看 `header.cwd`。
+- **客户端 0.5.1**：执行回滚期间禁止并发静默刷新；回滚成功/恢复事务成功后作废预览与令牌，焦点/可见性/live 变化不会重新武装「执行回滚」；取消或删除已选快照时递增代际，迟到刷新不能复活计划；关闭面板复位 `conversationTarget`；同工作区判定改用 `projectionsBySession`/`projectionValues.workingDirectory`，缺行或没有 cwd 视为未知；静默刷新只在选中快照变化时 `scrollIntoView`，并清掉令牌/工作区类旧错误；恢复事务会展示警告，并在补完 current 归档后自动切到子会话。
+- **回归测试**：新增 `test/audit-regressions.test.mjs`（16 项：根目录不可读、排除规则双向变化、journal 跨 cwd、prompt 失败不归档、跨 cwd 保护、损坏记录、ignoredDirs 1001 目录、autoIgnore、损坏清单备份、`workspace-root/change` 与忙闲检测）；客户端测试扩到 14 项。
 
 ## 0.3.x 重点变更
 
@@ -27,7 +53,7 @@ DeepSeek Harness（DSH）桌面版插件：**会话快照 / 回滚**。
 - **运行中拒绝回滚（0.3.1）**：预览会通过事件流和 `sessionController.list()` 双重检测会话是否仍在运行（包括运行中的子代理）。运行中时面板禁用“执行回滚”，服务端在执行前也会再次拒绝；停止当前轮并等待 `turn/end` 后重新预览即可。不会自动 cancel 当前任务，避免静默杀掉用户正在跑的工作。
 - **快照链完整性**：`trim` 删除最老记录前，会先把新的最老记录提升为 `full` 基座；手动删除只允许删叶子，拒绝删还有子记录的基线。`resolveTree` 现在区分“完整树”和“残缺树”，残缺链直接拒绝回滚，避免把大量文件误判成“快照之后新建”而删除。
 - **一次一令牌 + 二次确认**：`/preview` 签发 5 分钟有效、只能用一次的 `planToken`，并绑定完整计划摘要。执行前客户端要求再确认一次；预览之后清单变了（新增/删除文件、目录变化），令牌校验会失败并要求重新预览。执行始终使用完整清单，不再受 HTTP 展示上限 500 条影响。
-- **回滚事务日志与中断恢复**：每次文件回滚写 `restore/<tx>.json`，记录 `in-progress`/`done`/`partial`/`failed`。进程中途退出后重启会把残留事务标成 `interrupted`，面板顶部出现恢复入口：可以继续还原目标，或回到回滚前恢复点。写文件改为同目录临时文件 + fsync + rename，对象写入也会校验内容哈希。
+- **回滚事务日志与中断恢复**：每次文件回滚写 `restore/<tx>.json`，记录 `in-progress`/`done`/`partial`/`failed`。进程中途退出后重启会把残留事务标成 `interrupted`，面板顶部出现恢复入口：可以继续还原目标（0.5.1 起 `resume` 会继续未完成的对话回退：fork / 自动输入入队 / 归档），或回到回滚前恢复点。写文件改为同目录临时文件 + fsync + rename，对象写入也会校验内容哈希。
 - **撤销回滚**：时间线里的“回滚前”记录现在有“撤销这次回滚…”入口，默认只恢复文件、不重复 fork 对话；回滚报告会显示恢复点、事务 id、失败明细与警告，不再在新会话创建后把报告清空。
 - **跨会话正确性**：增量快照改为相对“本会话上一条快照”的树，而不是全局工作区索引；采集、手动采集、预览、回滚都按工作区串行化，多个会话共用同一 cwd 时不会互相漏文件。
 - **边界提示**：扫描会统计符号链接/junction、排除项、超大文件、不可读项和 `.git` 目录，并在预览里提示“这些不会回滚”；回滚写入前做 `realpath` 校验，拒绝通过目录链接写到工作区外；会话 cwd 变化会更新缓存，跨 cwd 的对话回退会被跳过并提示。
@@ -62,8 +88,8 @@ DeepSeek Harness（DSH）桌面版插件：**会话快照 / 回滚**。
 
 基于 0.3.3 的三路缺陷审计（采集/存储、预览/回滚、HTTP/客户端）修复：
 
-- **`/cd` 后按有效工作目录采集与回滚**：不再使用不可变的 `session.header.cwd`；优先读宿主 `workingDirectory` 投影，冷会话从持久化事件流里取最后一条 `working-directory/change`，其次才回退 header。`capture`、工作区锁、journal、手动快照、预览与恢复点都统一走同一入口。
-- **冷会话手动快照不再依赖不存在的 `sessionController.inspect()`**：改为活会话投影 → 事件日志 → `list()` / `sessionPersistence.stat()`（当前 DSH 0.2.2-rc.1 没有 `inspect`）。
+- **`/cd` 后按有效工作目录采集与回滚**：不再使用不可变的 `session.header.cwd`；优先读宿主 `workingDirectory` 投影，冷会话从持久化事件流里取最后一条 `workspace-root/change`（兼容旧版 `working-directory/change`），其次才回退 header。`capture`、工作区锁、journal、手动快照、预览与恢复点都统一走同一入口。
+- **冷会话手动快照不再依赖不存在的 `sessionController.inspect()`**：改为活会话投影 → 事件日志 → `list()` / `sessionPersistence.stat()`（当前 DSH 0.4.x 没有 `inspect`）。
 - **首轮/插件重载后的对话切点不再重放原提问**：没有 `lastTurnEndSeq` 时，从事件流按 DSH 的完成轮次规则计算切点（停在 `agent/inbox/spliced`/用户消息之前）；旧记录在预览时重新校验，不安全的切点直接禁用对话回退，而不是冒险 fork。新记录带 `forkSeqSafe` 标记。
 - **工作区内目录 junction 不再被写穿**：计划阶段把当前符号链接/junction 下的目标视为 unknown、跳过写入；执行守卫除“仍在工作区内”外，还校验最近已存在祖先的真实相对路径与计划 rel 一致。
 - **`recover` 也先生成恢复点**：继续/回到回滚前的恢复入口与正常回滚一样，先采集当前工作区，采集失败中止；新增恢复点可用“回滚前”行撤销。
@@ -82,9 +108,9 @@ DeepSeek Harness（DSH）桌面版插件：**会话快照 / 回滚**。
   - 取舍：被忽略目录里的内容不参与快照/回滚（计入预览的“未纳入快照”提示）。如果确实要回滚这类目录，把该项设为 `false`，或把目录从 `.gitignore` 移出。
   - 被跳过的目录会写进快照记录（`ignoredDirs`）：之后取消忽略或关掉开关时，回滚到旧快照会把这些路径视为“未采集”而跳过，不会当成 created-after 删除；修剪提升 full 基座时会合并进 `unknownDirs`。
 - **超限报错带头部目录**：超过 `maxFilesPerSnapshot` 后不再在第 20001 个文件处直接失败，而是转成轻量计数（不再 `stat`/哈希）走完目录树，报出“文件数最多的未排除目录”和处理建议（移出工作区 / 加入 `excludes` / 开启 `excludeGitignoredDirs` / 调大上限），第一次失败就能定位。
-- **插件自动维护排除清单（`autoIgnore: 'overflow'`，默认开启）**：采集将要超过 `maxFilesPerSnapshot` 时，先做一次只读统计，挑出“子树 ≥100 个文件、且不含任何源码/文本/配置/数据文件”的目录，以**相对路径**写进插件数据目录下的清单 `$DSH_HOME/snapshot-manager/ignore/<workspaceKey>.json`，然后重扫一次；采集成功后在日志/统计里记录，失败则给出“已自动加入但仍超限”的原因。含源码/文本文件的目录**不会**被自动排除（宁可失败，也不静默缩小回滚范围）；`autoIgnore: 'off'` 可关闭自动写入。
+- **插件自动维护排除清单（`autoIgnore: 'overflow'`，默认开启）**：采集将要超过 `maxFilesPerSnapshot` 时，先做一次只读统计，挑出“子树 ≥100 个文件、且**所有文件都属于明确的二进制生成物/媒体/归档扩展名**（0.5.1 起的安全白名单）”的目录，以**相对路径**写进插件数据目录下的清单 `$DSH_HOME/snapshot-manager/ignore/<workspaceKey>.json`，然后重扫一次；采集成功后在日志/统计里记录，失败则给出“已自动加入但仍超限”的原因。含任何源码/文本/配置/数据文件、未知扩展名或无扩展名文件的目录**不会**被自动排除（宁可失败，也不静默缩小回滚范围）；`autoIgnore: 'off'` 可关闭自动写入。
 - **手动管理当前工作区的排除项**：快照面板新增「排除清单」入口，可以查看/添加/删除当前工作区的清单条目（路径前缀或名称通配），与自动写入共用同一个文件；host 接口为 `GET/POST/DELETE /api/snapshot-manager/v4/ignore`。
-- **新增排除不会把旧文件记成删除**：如果上一条快照里纳入过的路径这次被新排除规则、gitignore 或插件清单跳过，记为 `unknown: 'excluded'`，而不是 `changes[path] = null`；回滚只提示、不删除。被整棵跳过的目录会写进快照 `ignoredDirs`，回滚到该快照时视为“未采集”。
+- **新增排除不会把旧文件记成删除**：如果上一条快照里纳入过的路径这次被新排除规则、gitignore 或插件清单跳过，记为 `unknown: 'excluded'`，而不是 `changes[path] = null`；回滚只提示、不删除。被整棵跳过的目录会写进快照 `ignoredDirs`，回滚到该快照时视为“未采集”。0.5.1 起快照还会记录生效的排除规则（`excludeRules`），放宽/删除排除项后回滚旧快照也不会把当时未纳入的文件当新建删除；新增排除项后刷新过索引也不会被旧快照写回覆盖。
 - **回归测试**：新增 `test/excludes.test.mjs`（通配匹配、默认 `.tmp-*`、gitignore 目录与文件、超限诊断、自动写入并重扫、源码目录不自动排除、清单路径/通配与手动增删、旧路径过渡）。
 
 ## 0.4.1 修复
@@ -189,7 +215,7 @@ pwsh -File install.ps1 -DevFromWorkspace
 | `excludes` | 见 `DEFAULT_EXCLUDES` | 按路径段排除；支持 `*` / `?` 通配（如 `.tmp-*`），只匹配单个路径段；**整体替换默认表**（不是追加） |
 | `excludeExtensions` | 见 `DEFAULT_EXCLUDE_EXTENSIONS` | 按扩展名排除 |
 | `excludeGitignoredDirs` | `true` | 扫描时按 git 忽略规则跳过目录（只跳目录、保留被忽略文件；非 git 仓库/超时自动回退） |
-| `autoIgnore` | `'overflow'` | 采集将要超限时，把“零源码/文本文件”的大目录自动写进插件清单并重扫；`'off'` 关闭自动写入（清单仍会被读取） |
+| `autoIgnore` | `'overflow'` | 采集将要超限时，仅把整棵子树都是安全二进制生成物/媒体扩展名的大目录自动写进插件清单并重扫；`'off'` 关闭自动写入（清单仍会被读取） |
 | `maxFileBytes` | 8 MiB | 单个文件超过则不纳入快照 |
 | `maxFilesPerSnapshot` | 20000 | 单次扫描的文件数硬上限，超出直接中止（不会静默截断；超限时报告最占用的未排除目录） |
 | `maxSessionBytes` | 512 MiB | 单次快照纳入的文件总字节上限，超出中止采集 |
@@ -206,10 +232,10 @@ $DSH_HOME/snapshot-manager/
   index/<workspaceKey>.json      工作区扫描索引：relPath -> {size, mtimeMs, hash}
   ignore/<workspaceKey>.json     插件维护的排除清单：{kind: 'path'|'pattern', value, source: 'auto'|'manual'}
   objects/<h2>/<hash>            文件内容对象（内容寻址，天然去重）
-  sessions/<sessionId>/<id>.json 快照记录：{v, phase, turn, seq, forkSeq, parent, full, changes, emptyDirs?, unknown?, unknownDirs?, ignoredDirs?, window, rollbackOf?}
+  sessions/<sessionId>/<id>.json 快照记录：{v, phase, turn, seq, forkSeq, parent, full, changes, emptyDirs?, unknown?, unknownDirs?, ignoredDirs?, excludeRules?, window, rollbackOf?}
   sessions/.manifest.json        曾有过快照的会话清单（GC 在会话目录整体不可见时据此拒绝回收对象）
-  journal/<sessionId>.jsonl      本会话 write/edit 过的路径（“只恢复本次会话修改的文件”）
-  restore/<tx>.json              回滚事务日志：in-progress/interrupted/done/partial/failed/recovered/reverted
+  journal/<sessionId>.jsonl      本会话 write/edit 过的路径，每行 {cwd, rel}（“只恢复本次会话修改的文件”按 cwd 过滤）
+  restore/<tx>.json              回滚事务日志：in-progress/interrupted/done/partial/failed/recovered/reverted；含 conversationPlan/conversationResult 供续做
 ```
 
 快照只存“与上一个快照的差异”，`checkpointEvery` 个之后写一次全量；还原时沿链回溯即可得到任意时点的完整路径表。
@@ -299,15 +325,16 @@ POST /gc               # 回收没有任何快照记录引用的内容对象
 ### 工作目录是怎么解析出来的
 
 自动采集拿到的是 DSH 给的真实 Session，`header.cwd` 天然存在；但**手动打快照、预览、回滚**只有
-`sessionId`，所以 Host 按下面顺序解析工作目录（`resolveSessionCwd`）：
+`sessionId`，且 `/cd` 之后 header 不会变。Host 按下面顺序解析当前有效工作目录（`resolveSessionCwd`）：
 
-1. **缓存**：采集过、或见过该会话事件时记下的 `header.cwd`（事件监听里顺手缓存）。
-2. **`sessionController.inspect(sessionId)`**：读持久化的会话 header（不激活 Agent），
-   供"插件还没见过这个会话"的情况兜底。
-3. 都拿不到才报错，且给的是可操作提示：「请先在这个会话里发一条消息（让插件看到它的工作区）」。
+1. **本代事件缓存 `meta.cwd`**：监听 `workspace-root/change`（兼容旧 `working-directory/change`），并优先取 `workingDirectory.get(session)` 投影。
+2. **活着的 Session 的 `workingDirectory` 投影**。
+3. **持久化事件日志**最后一条 `workspace-root/change`（旧版 `working-directory/change`）。
+4. `sessionController.list()` / `sessionPersistence.stat()` 的 `header.cwd`（原始项目目录，只在拿不到 `/cd` 记录时兜底）。
+5. 旧 DSH 的 `inspect()` 兼容分支（当前 0.4.x 没有）。
+6. 都拿不到才报错，且给出可操作提示：「请先在这个会话里发一条消息（让插件看到它的工作区）」。
 
-> 早期版本由客户端在 `POST /capture` 里带 `cwd`，客户端只发 `sessionId` 时就会失败并弹出
-> 「该会话没有工作目录，跳过采集」。现在 cwd 一律由 Host 解析，客户端不必也不应传路径。
+> 当前安装版本是 DSH `0.4.0-rc.2`：它不再写 `working-directory/change`，`/cd` 记录为 `workspace-root/change` 并投影到 `workingDirectory`。早期版本由客户端在 `POST /capture` 里带 `cwd`，现在 cwd 一律由 Host 解析，客户端不必也不应传路径。
 
 ### 文件恢复范围：全量 / 只恢复本次会话修改的文件
 
@@ -340,9 +367,11 @@ POST /gc               # 回收没有任何快照记录引用的内容对象
 - 参数里的路径**绝对路径与工作区相对路径都认**（相对路径按会话 cwd 解析，与 DSH 工具自身的
   解析规则一致）。0.2.3 之前只记录绝对路径：模型用 `subdir/...` 这类相对写法时全部被忽略，
   于是「只恢复本次会话修改的文件」会显示 0。历史会话没有补记，仍需用全量范围回滚。
-- 这份记录**落盘保存**在 `<存储根>/journal/<会话id>.jsonl`（每行一个相对路径，追加写），
+- 这份记录**落盘保存**在 `<存储根>/journal/<会话id>.jsonl`（0.5.1 起每行是 JSON `{cwd, rel}`，追加写），
   因此**跨插件热重载与应用重启存活**——否则重开面板时该选项会因为"没有记录"而不可用。
   存储根默认在 `$DSH_HOME/snapshot-manager`，不写进工作区，也不随工作区快照回滚。
+  筛选时只取目标快照 `cwd` 下的记录：会话 `/cd` 到另一个工作区写过的同名文件不会被算进当前工作区；
+  旧格式纯 `rel` 行没有 cwd，保守绑定到会话原始 `header.cwd`（拿不到时保持旧的全匹配行为）。
 - **已知不完整**：经 `pwsh` 等终端命令、构建、子代理产生的改动抓不到（这些没有文件路径参数）。
   DSH 自带的 `workspaceChanges` 服务能覆盖这些情况，但它比对的是每轮 `turn/start`→`turn/end`
   之间的工作区快照，会把该窗口内的**外部改动一并算进去**——与"只保留本会话改的"目标相反，
@@ -375,9 +404,9 @@ POST /gc               # 回收没有任何快照记录引用的内容对象
 
 ## 安全边界与已知限制
 
-- 回滚**只处理快照跟踪过的路径**：被排除目录（`node_modules`、`target`、`.git` 等）、被 git 忽略的目录与从未纳入快照的文件绝不触碰。
+- 回滚**只处理快照跟踪过的路径**：被排除目录（`node_modules`、`target`、`.git` 等）、被 git 忽略的目录与从未纳入快照的文件绝不触碰。0.5.1 起快照记录当时的排除规则用于判断“目标时点是否被排除”；缺少该字段的旧快照只能按内置默认规则保守判断，无法还原当时自定义的排除配置。
 - `excludeGitignoredDirs` 默认开启，依赖工作区是 git 仓库且 `git` 可用；它只跳过被忽略的**目录**，被忽略的文件仍会采集。关闭它可以让被忽略目录重新进入快照，但大缓存目录会明显拖慢采集并可能撞上文件数/字节上限。
-- 自动忽略（`autoIgnore: 'overflow'`）只在**本来就要失败**时触发，且只挑“子树 ≥100 个文件、不含源码/文本/配置/数据文件”的目录；含源码或文档的目录不会被自动排除，需要手动用「排除清单」或 `excludes` 添加。自动写入的清单是机器本地的（`$DSH_HOME` 下），不跟仓库走；移动/重命名工作区会换 key，需要重新添加。
+- 自动忽略（`autoIgnore: 'overflow'`）只在**本来就要失败**时触发，且只挑“子树 ≥100 个文件、所有文件都是明确的二进制生成物/媒体/归档扩展名（安全白名单）”的目录；含源码、文本、配置、数据、未知扩展名或无扩展名文件的目录不会被自动排除，需要手动用「排除清单」或 `excludes` 添加。自动写入的清单是机器本地的（`$DSH_HOME` 下），不跟仓库走；移动/重命名工作区会换 key，需要重新添加。
 - 被清单跳过的目录会写进快照 `ignoredDirs`/`unknownDirs`；清掉清单条目后再回滚到旧快照不会把它们当 created-after 删除，但回滚到“当时还纳入这些目录”的更早快照仍可能写回这些目录，预览会列出。
 - 采集时读不到/超限/符号链接/不可读目录记为 `unknown`，回滚会跳过并提示，**不会**把这些路径当成“快照时不存在”而删除；这类路径需要先恢复可读后重新采集/预览。因新增排除规则而不再扫描的旧路径也会记为 `unknown: 'excluded'`。
 - "快照之后新建的文件"会在回滚时被删除（这正是"回到那一刻"的语义）；预览会明确列出，**二次确认**后才执行。
@@ -387,8 +416,9 @@ POST /gc               # 回收没有任何快照记录引用的内容对象
   一律保留，不会递归删除目录里的东西。
 - 回滚对话采用 **fork 新会话**，DSH 的会话日志是只追加的，不支持就地截断或改写历史；原会话始终保留。
   对话回退不能自动撤销；文件回滚可以回到自动生成的 `pre-rollback` 恢复点。
+  「回退当前会话」的“可归档”只预检 `workspaceRegistry.archiveSession` 是否存在，不预检后台 job/提醒等会话活动：若归档被拒，文件已按计划恢复、子会话已创建，报告会写明归档失败原因并保留原会话。子会话不会继承原会话的快照记录与 journal（旧快照仍需取消归档原会话后查看），下一轮开始后才会重新积累快照。
 - 回滚文件先写临时文件再 rename；单个文件失败不会中断整批，但会写入事务日志并在报告里列出失败项。文件有失败时
-  默认跳过对话回退，避免新会话建立在半完成的工作区上。
+  默认跳过对话回退，避免新会话建立在半完成的工作区上；事务保持 `partial`，通过恢复入口 resume 时可以续做未完成的对话回退。自动输入失败/未被接受时不会归档原会话。
 - 首次采集是整工作区基线（本仓库实测约 1800 个文件、扫描+哈希约 1 秒、落盘约 5 秒）；
   之后每轮增量为 0.2～1 秒（只哈希真正变化的文件）。采集仍是异步扫描，触发到完成之间存在窗口；
   快照记录会保存 `window.risk`，预览会提示窗口内被修改的文件，但插件不能消除这个窗口。
@@ -402,13 +432,15 @@ POST /gc               # 回收没有任何快照记录引用的内容对象
 - `lib/bootstrap.js`：仅开发模式使用的稳定入口，按内容哈希 `import('./host.js?rev=…')` 实现改完即生效。
 - `lib/client.js`：浏览器半边（手写 bundle，只用 `react` / `react/jsx-runtime` 两个平台 seed，UI 全部走主题变量）。
 - `test/`：Node 内置 `node:test` 回归测试。若运行环境禁止子进程 spawn（Windows 沙箱常见），不要用
-  `node --test`，直接逐个文件跑：`node test/chain.test.mjs`、`node test/restore.test.mjs`、
+  `node --test`，直接逐个文件跑（或 `npm test`）：`node test/chain.test.mjs`、`node test/restore.test.mjs`、
   `node test/running.test.mjs`、`node test/journal.test.mjs`、`node test/rel-path.test.mjs`、`node test/unknown.test.mjs`、
-  `node test/excludes.test.mjs`。
+  `node test/full.test.mjs`、`node test/security.test.mjs`、`node test/fixes.test.mjs`、`node test/excludes.test.mjs`、
+  `node test/audit-regressions.test.mjs`、`node test/client.test.mjs`、`node test/client-activity.test.mjs`。
 - `chain.test.mjs` 覆盖残缺链、trim 提升基座、删除保护；`restore.test.mjs` 覆盖完整清单回滚、令牌一次性/
   计划漂移、跨会话增量、中断事务恢复、目录链接越界拒绝；`running.test.mjs` 覆盖运行中拒绝、子代理运行中拒绝、
   turn/start→turn/end 状态维护；`unknown.test.mjs` 覆盖超限 unknown、`created-after`
   翻转、文件/目录冲突、对象缺失预检、旧 v1 保守判定、GC 损坏记录跳过与 Windows 大小写重命名；
   `excludes.test.mjs` 覆盖段级通配、默认 `.tmp-*`、gitignore 目录/文件、超限诊断、自动写入并重扫、源码目录不自动排除、清单路径/通配与手动增删、旧路径过渡（git 相关用例依赖 `git init`，没有 git 时自动跳过）。
+- `audit-regressions.test.mjs`（0.5.1）覆盖根目录不可读、排除规则双向变化、journal 跨 cwd、prompt 失败不归档、跨 cwd 对话保护、损坏记录拒绝、1001 个 ignoredDirs、autoIgnore 安全白名单、损坏清单备份、`workspace-root/change` 冷会话解析与同工作区忙闲检测；`client-activity.test.mjs` 覆盖运行结束自动刷新、执行中/成功后不重新武装、取消/删除不复活、`conversationTarget` 复位、有效 cwd 投影分组等。
 - 代码中以 `DEV-ONLY` 标注的探针、启动标记与开发命令通道，均可安全地随发布副本一起存在：
   它们只在配置显式给出 `devChannelDir` 和 `devChannelToken` 时才会启用。
